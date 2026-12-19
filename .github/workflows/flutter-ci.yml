@@ -12,8 +12,13 @@ on:
           - macos-arm64
           - macos-intel
           - android
+          - testar-apk
         default: todos
         required: true
+      apk:
+        description: 'Somente testar-apk • número da execução na URL e SHA-256 do APK (ID:hash)'
+        type: string
+        required: false
 permissions:
   contents: read
 env:
@@ -32,12 +37,12 @@ env:
   ICON_SHA256: b611cf629e59c85cb03a7cabbefb936b482fd64fcf588ed9ecf301395afb18ca
 jobs:
   generate-bridge:
-    if: github.ref == 'refs/heads/fixit-macos-android' && github.repository == 'wrconnect14/fixit-rustdesk'
+    if: inputs.target != 'testar-apk' && github.ref == 'refs/heads/fixit-macos-android' && github.repository == 'wrconnect14/fixit-rustdesk'
     uses: ./.github/workflows/bridge.yml
     with:
       use-cache: false
   macos:
-    if: inputs.target != 'android'
+    if: inputs.target != 'android' && inputs.target != 'testar-apk'
     name: FixIT macOS ${{ matrix.arch }}
     runs-on: ${{ matrix.arch == 'aarch64' && 'macos-26' || 'macos-26-intel' }}
     needs: generate-bridge
@@ -423,3 +428,74 @@ jobs:
           compression-level: 0
           retention-days: 14
     timeout-minutes: 150
+  test-android:
+    if: inputs.target == 'testar-apk' && github.ref == 'refs/heads/fixit-macos-android' && github.repository == 'wrconnect14/fixit-rustdesk'
+    name: Teste de abertura do APK
+    permissions:
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Retrieve the selected FixIT APK and verify its SHA-256
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT: ${{ inputs.apk }}
+        run: |
+          set -euo pipefail
+          [[ "$INPUT" =~ ^([0-9]+):([0-9a-f]{64})$ ]] || { echo "Informe execução:sha256"; exit 1; }
+          run="${BASH_REMATCH[1]}"
+          digest="${BASH_REMATCH[2]}"
+          workflow=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" \
+            --jq '[.head_branch,.event,.path] | join(" ")')
+          test "$workflow" = 'fixit-macos-android workflow_dispatch .github/workflows/flutter-ci.yml'
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name FixIT-Suporte-Android-arm64
+          echo "$digest  FixIT-Suporte-Android-arm64.apk" | sha256sum -c -
+          echo "APK • $run • $digest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Prepare a clean Android 11 virtual device with ARM translation
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y acl tesseract-ocr tesseract-ocr-por
+          if [[ ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          image='system-images;android-30;google_apis;x86_64'
+          sdkmanager 'emulator' 'platform-tools' "$image" </dev/null
+          avdmanager create avd --name fixit --package "$image" --device pixel_4 <<< no
+      - name: Install and open offline without starting remote support
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/emulator/emulator" -avd fixit -no-window -no-audio -no-boot-anim \
+            -no-snapshot -camera-back none -camera-front none -gpu swiftshader_indirect -memory 3072 \
+            > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
+          for i in {1..120}; do
+            if ! kill -0 "$pid"; then tail -30 "$RUNNER_TEMP/emulator.log"; exit 1; fi
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]]; then break; fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell getprop ro.product.cpu.abilist | tee abi.txt
+          grep -q arm64-v8a abi.txt
+          adb shell svc data disable
+          adb shell svc wifi disable
+          adb install FixIT-Suporte-Android-arm64.apk
+          adb shell am start -W -n "$FIXIT_ID/com.carriez.flutter_hbb.MainActivity"
+          for i in {1..12}; do
+            sleep 5
+            if ! adb shell pidof "$FIXIT_ID" >/dev/null; then
+              adb logcat -b crash -d | grep -E 'Exception|Error|signal [0-9]+|FATAL' | head -20 || true
+              exit 1
+            fi
+            adb exec-out screencap -p > "$RUNNER_TEMP/tela.png"
+            tesseract "$RUNNER_TEMP/tela.png" stdout -l por --psm 6 > "$RUNNER_TEMP/tela.txt" 2>/dev/null
+            if grep -Eiq 'Suporte Remoto|homologa' "$RUNNER_TEMP/tela.txt"; then break; fi
+          done
+          grep -Eiq 'Suporte Remoto|homologa' "$RUNNER_TEMP/tela.txt"
+          grep -Eiq 'compartilhe|compartilhar|homologa|iniciar servi' "$RUNNER_TEMP/tela.txt"
+          adb shell dumpsys activity services "$FIXIT_ID" > "$RUNNER_TEMP/services.txt"
+          if grep -q 'ServiceRecord.*MainService' "$RUNNER_TEMP/services.txt"; then exit 1; fi
+          adb shell am force-stop "$FIXIT_ID"
+          echo 'Android 11 • instalação, abertura em português e serviço de suporte inativo verificados.' >> "$GITHUB_STEP_SUMMARY"
