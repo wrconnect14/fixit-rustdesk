@@ -2,6 +2,18 @@ name: Full Flutter CI
 run-name: FixIT Suporte Remoto • macOS e Android • homologação
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Pacotes de homologação
+        type: choice
+        options:
+          - todos
+          - macos
+          - macos-arm64
+          - macos-intel
+          - android
+        default: todos
+        required: true
 permissions:
   contents: read
 env:
@@ -25,26 +37,20 @@ jobs:
     with:
       use-cache: false
   macos:
-    name: FixIT macOS ${{ matrix.job.arch }}
-    runs-on: ${{ matrix.job.os }}
-    needs:
-      - generate-bridge
+    if: inputs.target != 'android'
+    name: FixIT macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.arch == 'aarch64' && 'macos-26' || 'macos-26-intel' }}
+    needs: generate-bridge
     strategy:
       fail-fast: false
       matrix:
-        job:
-          - target: x86_64-apple-darwin
-            os: macos-26-intel
-            extra-build-args: ''
-            extra-cargo-features: ''
-            arch: x86_64
-            vcpkg-triplet: x64-osx
-          - target: aarch64-apple-darwin
-            os: macos-26
-            extra-build-args: --screencapturekit
-            extra-cargo-features: ',screencapturekit'
-            arch: aarch64
-            vcpkg-triplet: arm64-osx
+        arch: [x86_64, aarch64]
+        requested: ['${{ inputs.target }}']
+        exclude:
+          - arch: x86_64
+            requested: macos-arm64
+          - arch: aarch64
+            requested: macos-intel
     steps:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -86,17 +92,16 @@ jobs:
           unzip nasm-2.16.03-macosx.zip
           sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
           nasm --version
-        if: matrix.job.arch == 'x86_64'
       - name: Install flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
           channel: stable
-          flutter-version: ${{ matrix.job.arch == 'aarch64' && env.FLUTTER_MACOS_ARM_VERSION || env.FLUTTER_VERSION }}
+          flutter-version: ${{ matrix.arch == 'aarch64' && env.FLUTTER_MACOS_ARM_VERSION || env.FLUTTER_VERSION }}
       - name: Keep CocoaPods for Flutter 3.44 (arm64)
-        if: ${{ matrix.job.arch == 'aarch64' }}
+        if: ${{ matrix.arch == 'aarch64' }}
         run: flutter config --no-enable-swift-package-manager
       - name: Patch flutter
-        if: ${{ matrix.job.arch == 'x86_64' }}
+        if: ${{ matrix.arch == 'x86_64' }}
         run: |
           cd $(dirname $(dirname $(which flutter)))
           if [[ "3.24.5" == ${{env.FLUTTER_VERSION}} ]]; then
@@ -110,7 +115,7 @@ jobs:
           sed -i -e 's/_setFramesEnabledState(false);/\/\/_setFramesEnabledState(false);/g' ../packages/flutter/lib/src/scheduler/binding.dart
           grep -n '_setFramesEnabledState(false);' ../packages/flutter/lib/src/scheduler/binding.dart
       - name: Patch RustDesk sources for Flutter 3.44 (arm64)
-        if: ${{ matrix.job.arch == 'aarch64' }}
+        if: ${{ matrix.arch == 'aarch64' }}
         shell: bash
         run: |
           brew install gnu-sed
@@ -123,12 +128,12 @@ jobs:
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
         with:
           toolchain: ${{ env.MAC_RUST_VERSION }}
-          targets: ${{ matrix.job.target }}
+          targets: ${{ matrix.arch }}-apple-darwin
           components: rustfmt
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          name: ${{ matrix.job.arch == 'aarch64' && 'bridge-artifact-flutter-3.44' || 'bridge-artifact' }}
+          name: ${{ matrix.arch == 'aarch64' && 'bridge-artifact-flutter-3.44' || 'bridge-artifact' }}
           path: ./
       - name: Prepare pinned vcpkg without shared cache
         uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
@@ -149,7 +154,7 @@ jobs:
             done
             exit 1
           fi
-          head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-${{ matrix.job.vcpkg-triplet }}-rel-out.log" || true
+          head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-${{ matrix.arch == 'aarch64' && 'arm64-osx' || 'x64-osx' }}-rel-out.log" || true
       - name: Show version information (Rust, cargo, Clang)
         shell: bash
         run: |
@@ -161,7 +166,7 @@ jobs:
           rustc -V
       - name: Build rustdesk
         run: |
-          if [ "${{ matrix.job.target }}" = "aarch64-apple-darwin" ]; then
+          if [ "${{ matrix.arch }}-apple-darwin" = "aarch64-apple-darwin" ]; then
             MIN_MACOS_VERSION="12.3"
             sed -i -e "s/MACOSX_DEPLOYMENT_TARGET\=[0-9]*.[0-9]*/MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}/" build.py
             sed -i -e "s/platform :osx, '.*'/platform :osx, '${MIN_MACOS_VERSION}'/" flutter/macos/Podfile
@@ -169,7 +174,7 @@ jobs:
             sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${MIN_MACOS_VERSION};/" flutter/macos/Runner.xcodeproj/project.pbxproj
             echo "MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}" >> "$GITHUB_ENV"
           fi
-          ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
+          ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.arch == 'aarch64' && '--screencapturekit' || '' }}
       - name: Verify app, run version check and build test DMG
         shell: bash
         run: |
@@ -202,20 +207,21 @@ jobs:
           if os.environ["VERSION"] not in p.stdout.splitlines():
               sys.exit("Unexpected version")
           PY
-          dmg="FixIT-Suporte-macOS-${{ matrix.job.arch }}.dmg"
+          dmg="FixIT-Suporte-macOS-${{ matrix.arch }}.dmg"
           hdiutil create -volname "$name" -srcfolder staging -format UDZO "$dmg"
           hdiutil verify "$dmg"
           shasum -a 256 "$dmg" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload verified FixIT package
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: FixIT-Suporte-macOS-${{ matrix.job.arch }}
-          path: FixIT-Suporte-macOS-${{ matrix.job.arch }}.dmg
+          name: FixIT-Suporte-macOS-${{ matrix.arch }}
+          path: FixIT-Suporte-macOS-${{ matrix.arch }}.dmg
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
     timeout-minutes: 150
   android:
+    if: inputs.target == 'todos' || inputs.target == 'android'
     needs:
       - generate-bridge
     name: FixIT Android ARM64
