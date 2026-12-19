@@ -388,6 +388,36 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
   buildTip(BuildContext context) {
     final isOutgoingOnly = bind.isOutgoingOnly();
+    if (isWindows &&
+        bind.isIncomingOnly() &&
+        bind.mainGetAppNameSync() == 'FixIT Suporte Remoto') {
+      final text = Theme.of(context).textTheme;
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(20, 10, 16, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('FixIT Suporte Remoto',
+                style: text.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            Text(
+              'Versão de homologação. Compartilhe o ID e a senha somente '
+              'com o técnico da FixIT que você chamou. Esses dados permitem '
+              'acessar seu computador.',
+              style: text.bodySmall,
+            ),
+            const SizedBox(height: 6),
+            InkWell(
+              onTap: () => launchUrl(Uri.parse(
+                  'https://github.com/wrconnect14/fixit-rustdesk/tree/fixit-windows')),
+              child: Text('Código-fonte e licença AGPL-3.0',
+                  style: text.bodySmall
+                      ?.copyWith(decoration: TextDecoration.underline)),
+            ),
+          ],
+        ),
+      );
+    }
     return Padding(
       padding:
           const EdgeInsets.only(left: 20.0, right: 16, top: 16.0, bottom: 5),
