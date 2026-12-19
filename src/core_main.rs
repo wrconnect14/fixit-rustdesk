@@ -58,6 +58,10 @@ pub fn core_main() -> Option<CoreMainAction> {
     }
     #[cfg(not(all(target_os = "linux", feature = "drm")))]
     crate::load_custom_client();
+    #[cfg(all(windows, target_arch = "x86_64", feature = "flutter"))]
+    if option_env!("FIXIT_SUPPORT") == Some("1") {
+        configure_fixit_support();
+    }
     #[cfg(windows)]
     if !crate::platform::windows::bootstrap() {
         // return None to terminate the process
@@ -923,6 +927,29 @@ fn parse_silent_install_args(args: &[String]) -> (Option<bool>, bool) {
     }
 
     (printer_override, debug)
+}
+
+#[cfg(all(windows, target_arch = "x86_64", feature = "flutter"))]
+fn configure_fixit_support() {
+    *config::APP_NAME.write().unwrap() = "FixIT Suporte Remoto".to_owned();
+    config::HARD_SETTINGS.write().unwrap().extend([
+        ("conn-type".to_owned(), "incoming".to_owned()),
+        ("disable-installation".to_owned(), "Y".to_owned()),
+    ]);
+    config::DEFAULT_LOCAL_SETTINGS
+        .write()
+        .unwrap()
+        .insert(keys::OPTION_LANGUAGE.to_owned(), "pt-br".to_owned());
+    config::OVERWRITE_SETTINGS.write().unwrap().extend([
+        (
+            keys::OPTION_VERIFICATION_METHOD.to_owned(),
+            "use-temporary-password".to_owned(),
+        ),
+        (
+            keys::OPTION_TEMPORARY_PASSWORD_LENGTH.to_owned(),
+            "10".to_owned(),
+        ),
+    ]);
 }
 
 /// Check if the executable is a Quick Support version.
