@@ -1,14 +1,419 @@
 name: Full Flutter CI
-
+run-name: FixIT Suporte Remoto • macOS e Android • homologação
 on:
   workflow_dispatch:
-
 permissions:
   contents: read
-
+env:
+  RUST_VERSION: '1.75'
+  MAC_RUST_VERSION: '1.81'
+  CARGO_NDK_VERSION: 3.1.2
+  FLUTTER_VERSION: 3.24.5
+  ANDROID_FLUTTER_VERSION: 3.24.5
+  FLUTTER_MACOS_ARM_VERSION: 3.44.9
+  VCPKG_COMMIT_ID: 9e593bb18ea69cc5095e012465dcd675a822ed0d
+  NDK_VERSION: r28c
+  VERSION: 1.5.5
+  VCPKG_BINARY_SOURCES: clear
+  FIXIT_SUPPORT: '1'
+  FIXIT_ID: com.fixitsolutions.suporte.homologacao
+  ICON_SHA256: b611cf629e59c85cb03a7cabbefb936b482fd64fcf588ed9ecf301395afb18ca
 jobs:
-  run-ci:
-    uses: ./.github/workflows/flutter-build.yml
+  generate-bridge:
+    if: github.ref == 'refs/heads/fixit-macos-android' && github.repository == 'wrconnect14/fixit-rustdesk'
+    uses: ./.github/workflows/bridge.yml
     with:
-      upload-artifact: true
-      publish-update-metadata: false
+      use-cache: false
+  macos:
+    name: FixIT macOS ${{ matrix.job.arch }}
+    runs-on: ${{ matrix.job.os }}
+    needs:
+      - generate-bridge
+    strategy:
+      fail-fast: false
+      matrix:
+        job:
+          - target: x86_64-apple-darwin
+            os: macos-26-intel
+            extra-build-args: ''
+            extra-cargo-features: ''
+            arch: x86_64
+            vcpkg-triplet: x64-osx
+          - target: aarch64-apple-darwin
+            os: macos-26
+            extra-build-args: --screencapturekit
+            extra-cargo-features: ',screencapturekit'
+            arch: aarch64
+            vcpkg-triplet: arm64-osx
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Apply FixIT support profile and verify artwork
+        shell: bash
+        run: |
+          set -euo pipefail
+          git apply --check .github/patches/fixit_support.diff
+          git apply .github/patches/fixit_support.diff
+          git diff --check
+          printf 'FixIT Solutions - modified RustDesk - AGPL-3.0 - homologacao\n%s/%s/tree/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" > SOURCE.txt
+          for f in flutter/assets/{icon,logo,logo_light,logo_dark}.png; do
+            echo "$ICON_SHA256  $f" | shasum -a 256 -c -
+          done
+      - name: Create native macOS icon set
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir FixIT.iconset
+          for n in 16 32 128 256 512; do
+            sips -z "$n" "$n" flutter/assets/icon.png --out "FixIT.iconset/icon_${n}x${n}.png"
+            sips -z "$((n*2))" "$((n*2))" flutter/assets/icon.png --out "FixIT.iconset/icon_${n}x${n}@2x.png"
+          done
+          iconutil -c icns FixIT.iconset -o flutter/macos/Runner/AppIcon.icns
+      - name: Install build runtime
+        run: |
+          command -v pkg-config || brew install pkg-config
+      - name: Install NASM
+        run: |
+          # Install NASM 2.16.x from official release.
+          # Do NOT use `brew install nasm` which installs NASM 3.x.
+          # NASM 3.x is a complete rewrite with incompatible CLI options and removed features.
+          # aom and other multimedia libraries require NASM 2.x for x86/x86_64 assembly.
+          wget https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
+          unzip nasm-2.16.03-macosx.zip
+          sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
+          nasm --version
+        if: matrix.job.arch == 'x86_64'
+      - name: Install flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          channel: stable
+          flutter-version: ${{ matrix.job.arch == 'aarch64' && env.FLUTTER_MACOS_ARM_VERSION || env.FLUTTER_VERSION }}
+      - name: Keep CocoaPods for Flutter 3.44 (arm64)
+        if: ${{ matrix.job.arch == 'aarch64' }}
+        run: flutter config --no-enable-swift-package-manager
+      - name: Patch flutter
+        if: ${{ matrix.job.arch == 'x86_64' }}
+        run: |
+          cd $(dirname $(dirname $(which flutter)))
+          if [[ "3.24.5" == ${{env.FLUTTER_VERSION}} ]]; then
+            git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+          fi
+      - name: Workaround for flutter issue
+        shell: bash
+        run: |
+          cd "$(dirname "$(which flutter)")"
+          # https://github.com/flutter/flutter/issues/133533
+          sed -i -e 's/_setFramesEnabledState(false);/\/\/_setFramesEnabledState(false);/g' ../packages/flutter/lib/src/scheduler/binding.dart
+          grep -n '_setFramesEnabledState(false);' ../packages/flutter/lib/src/scheduler/binding.dart
+      - name: Patch RustDesk sources for Flutter 3.44 (arm64)
+        if: ${{ matrix.job.arch == 'aarch64' }}
+        shell: bash
+        run: |
+          brew install gnu-sed
+          export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
+          bash .github/patches/apply_flutter_3.44_source_patches.sh
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: ${{ env.MAC_RUST_VERSION }}
+          targets: ${{ matrix.job.target }}
+          components: rustfmt
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: ${{ matrix.job.arch == 'aarch64' && 'bridge-artifact-flutter-3.44' || 'bridge-artifact' }}
+          path: ./
+      - name: Prepare pinned vcpkg without shared cache
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+      - name: Install vcpkg dependencies
+        run: |
+          if ! $VCPKG_ROOT/vcpkg \
+            install \
+            --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
+              echo "$_1:"
+              echo "======"
+              cat "$_1"
+              echo "======"
+              echo ""
+            done
+            exit 1
+          fi
+          head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-${{ matrix.job.vcpkg-triplet }}-rel-out.log" || true
+      - name: Show version information (Rust, cargo, Clang)
+        shell: bash
+        run: |
+          clang --version || true
+          rustup -V
+          rustup toolchain list
+          rustup default
+          cargo -V
+          rustc -V
+      - name: Build rustdesk
+        run: |
+          if [ "${{ matrix.job.target }}" = "aarch64-apple-darwin" ]; then
+            MIN_MACOS_VERSION="12.3"
+            sed -i -e "s/MACOSX_DEPLOYMENT_TARGET\=[0-9]*.[0-9]*/MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}/" build.py
+            sed -i -e "s/platform :osx, '.*'/platform :osx, '${MIN_MACOS_VERSION}'/" flutter/macos/Podfile
+            sed -i -e "s/osx_minimum_system_version = \"[0-9]*.[0-9]*\"/osx_minimum_system_version = \"${MIN_MACOS_VERSION}\"/" Cargo.toml
+            sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${MIN_MACOS_VERSION};/" flutter/macos/Runner.xcodeproj/project.pbxproj
+            echo "MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}" >> "$GITHUB_ENV"
+          fi
+          ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
+      - name: Verify app, run version check and build test DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          name='FixIT Suporte Remoto'
+          mkdir staging
+          app="staging/$name.app"
+          mv flutter/build/macos/Build/Products/Release/RustDesk.app "$app"
+          res="$app/Contents/Resources"
+          info="$app/Contents/Info.plist"
+          cp LICENCE SOURCE.txt "$res/"
+          cmp flutter/macos/Runner/AppIcon.icns "$res/AppIcon.icns"
+          test "$(plutil -extract CFBundleDisplayName raw "$info")" = "$name"
+          test "$(plutil -extract CFBundleIdentifier raw "$info")" = "$FIXIT_ID"
+          exe="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$info")"
+          test "$(lipo -archs "$exe")" = "$(uname -m)"
+          test "$(lipo -archs "$app/Contents/Frameworks/liblibrustdesk.dylib")" = "$(uname -m)"
+          assets=$(find "$app" -type d -name flutter_assets -print -quit)
+          test -n "$assets"
+          for asset in icon logo logo_light logo_dark; do
+            cmp "flutter/assets/$asset.png" "$assets/assets/$asset.png"
+          done
+          codesign --force --sign - --timestamp=none "$app/Contents/MacOS/service"
+          codesign --force --sign - --timestamp=none --entitlements flutter/macos/Runner/Release.entitlements "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          python3 - "$exe" <<'PY'
+          import os, subprocess, sys
+          p = subprocess.run([sys.argv[1], "--version"], stdout=subprocess.PIPE, text=True, timeout=60, check=True)
+          print(p.stdout)
+          if os.environ["VERSION"] not in p.stdout.splitlines():
+              sys.exit("Unexpected version")
+          PY
+          dmg="FixIT-Suporte-macOS-${{ matrix.job.arch }}.dmg"
+          hdiutil create -volname "$name" -srcfolder staging -format UDZO "$dmg"
+          hdiutil verify "$dmg"
+          shasum -a 256 "$dmg" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload verified FixIT package
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: FixIT-Suporte-macOS-${{ matrix.job.arch }}
+          path: FixIT-Suporte-macOS-${{ matrix.job.arch }}.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+    timeout-minutes: 150
+  android:
+    needs:
+      - generate-bridge
+    name: FixIT Android ARM64
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Free Disk Space (Ubuntu)
+        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+        with:
+          tool-cache: false
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          swap-storage: false
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+               clang \
+               cmake \
+               curl \
+               gcc-multilib \
+               git \
+               g++ \
+               g++-multilib \
+               libayatana-appindicator3-dev \
+               libasound2-dev \
+               libc6-dev \
+               libclang-dev \
+               libunwind-dev \
+               libgstreamer1.0-dev \
+               libgstreamer-plugins-base1.0-dev \
+               libgtk-3-dev \
+               libpulse-dev \
+               libva-dev \
+               libxcb-randr0-dev \
+               libxcb-shape0-dev \
+               libxcb-xfixes0-dev \
+               libxdo-dev \
+               libxfixes-dev \
+               llvm-dev \
+               nasm \
+               ninja-build \
+               openjdk-17-jdk-headless \
+               pkg-config \
+               imagemagick \
+               tree \
+               wget
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Apply FixIT support profile and verify artwork
+        shell: bash
+        run: |
+          set -euo pipefail
+          git apply --check .github/patches/fixit_support.diff
+          git apply .github/patches/fixit_support.diff
+          git diff --check
+          printf 'FixIT Solutions - modified RustDesk - AGPL-3.0 - homologacao\n%s/%s/tree/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" > SOURCE.txt
+          for f in flutter/assets/{icon,logo,logo_light,logo_dark}.png; do
+            echo "$ICON_SHA256  $f" | shasum -a 256 -c -
+          done
+      - name: Check JNI natives are in ffi.FFI
+        shell: bash
+        run: |
+          bad=0
+          grep -rnE --include='*.rs' 'fn Java_' src libs | grep -v 'fn Java_ffi_FFI_' && bad=1
+          grep -rl --include='*.kt' 'external fun' flutter/android \
+            | grep -vx 'flutter/android/app/src/main/kotlin/ffi.kt' && bad=1
+          grep -rn --include='*.rs' 'com/carriez' src libs && bad=1
+          if [ "$bad" = 1 ]; then
+            echo "::error::Declare Android natives in ffi.FFI, export them as Java_ffi_FFI_*, and do not look up app classes by name (see AGENTS.md)"
+            exit 1
+          fi
+      - name: Prepare Android resources and licence
+        shell: bash
+        run: |
+          set -euo pipefail
+          main=flutter/android/app/src/main
+          mkdir -p "$main/assets"
+          cp LICENCE SOURCE.txt "$main/assets/"
+          for spec in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            path="$main/res/mipmap-${spec%:*}"
+            n=${spec#*:}
+            convert flutter/assets/icon.png -resize "${n}x${n}" "$path/ic_launcher.png"
+            cp "$path/ic_launcher.png" "$path/ic_launcher_round.png"
+            padded=$((n*108/48))
+            safe=$((n*66/48))
+            convert flutter/assets/icon.png -resize "${safe}x${safe}" -background none -gravity center -extent "${padded}x${padded}" "$path/ic_launcher_foreground.png"
+            convert flutter/assets/icon.png -resize "$((n/2))x$((n/2))" -channel RGB -evaluate set 100% +channel "$path/ic_stat_logo.png"
+          done
+      - name: Install flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          channel: stable
+          flutter-version: ${{ env.ANDROID_FLUTTER_VERSION }}
+      - name: Patch flutter
+        run: |
+          cd $(dirname $(dirname $(which flutter)))
+          if [[ "3.24.5" == ${{env.ANDROID_FLUTTER_VERSION}} ]]; then
+            git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+          fi
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: true
+      - name: Prepare pinned vcpkg without shared cache
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
+        with:
+          vcpkgDirectory: /opt/artifacts/vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+      - name: Install vcpkg dependencies
+        run: |
+          ./flutter/build_android_deps.sh arm64-v8a
+        shell: bash
+        env:
+          ANDROID_NDK_HOME: '${{ steps.setup-ndk.outputs.ndk-path }}'
+          ANDROID_NDK_ROOT: '${{ steps.setup-ndk.outputs.ndk-path }}'
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: bridge-artifact
+          path: ./
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: rustfmt
+      - name: Build rustdesk lib
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --version ${{ env.CARGO_NDK_VERSION }} --locked
+          ./flutter/ndk_arm64.sh
+          dest=flutter/android/app/src/main/jniLibs/arm64-v8a
+          mkdir -p "$dest"
+          cp target/aarch64-linux-android/release/liblibrustdesk.so "$dest/librustdesk.so"
+          cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$dest/"
+      - name: Build Android APK with an ephemeral local test certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$JAVA_HOME/bin:$PATH"
+          umask 077
+          key="$RUNNER_TEMP/fixit-test.p12"
+          trap 'rm -f "$key" "$GITHUB_WORKSPACE/flutter/android/key.properties"' EXIT
+          export STORE_PASS="$(openssl rand -hex 24)"
+          keytool -genkeypair -alias fixit -keystore "$key" -storetype PKCS12 \
+            -storepass:env STORE_PASS -keyalg RSA -keysize 3072 -validity 90 \
+            -dname 'CN=FixIT Suporte Remoto Homologacao,O=FixIT Solutions,C=BR'
+          cd flutter
+          printf 'storeFile=%s\nkeyAlias=fixit\nstorePassword=%s\nkeyPassword=%s\n' "$key" "$STORE_PASS" "$STORE_PASS" > android/key.properties
+          unset STORE_PASS
+          sed -i 's/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g' android/gradle.properties
+          flutter config --jdk-dir "$JAVA_HOME"
+          flutter build apk --release --target-platform android-arm64 --split-per-abi
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ../FixIT-Suporte-Android-arm64.apk
+        env:
+          ANDROID_NDK_HOME: '${{ steps.setup-ndk.outputs.ndk-path }}'
+          ANDROID_NDK_ROOT: '${{ steps.setup-ndk.outputs.ndk-path }}'
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+      - name: Verify APK signature, manifest, native libraries and Flutter assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=FixIT-Suporte-Android-arm64.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify --verbose --print-certs "$apk" | tee cert.txt
+          grep -F 'CN=FixIT Suporte Remoto Homologacao' cert.txt
+          "$tools/aapt" dump badging "$apk" > badging.txt
+          grep -F "package: name='$FIXIT_ID'" badging.txt
+          grep -F "application-label:'FixIT Suporte Remoto'" badging.txt
+          grep -F "launchable-activity: name='com.carriez.flutter_hbb.MainActivity'" badging.txt
+          grep -Fx "native-code: 'arm64-v8a'" badging.txt
+          if grep -E 'RECEIVE_BOOT_COMPLETED|application-debuggable' badging.txt; then exit 1; fi
+          unzip -tq "$apk"
+          unzip -Z1 "$apk" | grep -Fx 'lib/arm64-v8a/librustdesk.so'
+          for asset in icon logo logo_light logo_dark; do
+            unzip -p "$apk" "assets/flutter_assets/assets/$asset.png" | cmp - "flutter/assets/$asset.png"
+          done
+          for file in LICENCE SOURCE.txt; do unzip -p "$apk" "assets/$file" | cmp - "$file"; done
+          sha256sum "$apk" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload verified FixIT package
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: FixIT-Suporte-Android-arm64
+          path: FixIT-Suporte-Android-arm64.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+    timeout-minutes: 150
