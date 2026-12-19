@@ -1,0 +1,388 @@
+--- a/src/common.rs
++++ b/src/common.rs
+@@ -2513,6 +2513,32 @@
+ #[inline]
+ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
+     ThrottledInterval::new(i)
++}
++
++#[cfg(any(all(feature = "flutter", target_os = "macos"), target_os = "android"))]
++pub(crate) fn configure_fixit_support() {
++    if option_env!("FIXIT_SUPPORT") != Some("1") {
++        return;
++    }
++    *config::APP_NAME.write().unwrap() = "FixIT Suporte Remoto".to_owned();
++    config::HARD_SETTINGS.write().unwrap().extend([
++        ("conn-type".to_owned(), "incoming".to_owned()),
++        ("disable-installation".to_owned(), "Y".to_owned()),
++    ]);
++    config::DEFAULT_LOCAL_SETTINGS
++        .write()
++        .unwrap()
++        .insert(keys::OPTION_LANGUAGE.to_owned(), "pt-br".to_owned());
++    config::OVERWRITE_SETTINGS.write().unwrap().extend([
++        (
++            keys::OPTION_VERIFICATION_METHOD.to_owned(),
++            "use-temporary-password".to_owned(),
++        ),
++        (
++            keys::OPTION_TEMPORARY_PASSWORD_LENGTH.to_owned(),
++            "10".to_owned(),
++        ),
++    ]);
+ }
+
+ pub fn load_custom_client() {
+--- a/src/core_main.rs
++++ b/src/core_main.rs
+@@ -62,6 +62,8 @@
+     if option_env!("FIXIT_SUPPORT") == Some("1") {
+         configure_fixit_support();
+     }
++    #[cfg(all(target_os = "macos", feature = "flutter"))]
++    crate::common::configure_fixit_support();
+     #[cfg(windows)]
+     if !crate::platform::windows::bootstrap() {
+         // return None to terminate the process
+--- a/src/flutter_ffi.rs
++++ b/src/flutter_ffi.rs
+@@ -55,6 +55,8 @@
+     } else {
+         crate::read_custom_client(custom_client_config);
+     }
++    #[cfg(any(target_os = "macos", target_os = "android"))]
++    crate::common::configure_fixit_support();
+     #[cfg(target_os = "android")]
+     {
+         // flexi_logger can't work when android_logger initialized.
+@@ -3110,6 +3112,7 @@
+                 crate::read_custom_client(&custom_client_config);
+             }
+         }
++        crate::common::configure_fixit_support();
+         std::thread::spawn(move || start_server(true));
+     }
+
+--- a/flutter/lib/desktop/pages/desktop_home_page.dart
++++ b/flutter/lib/desktop/pages/desktop_home_page.dart
+@@ -388,7 +388,7 @@
+
+   buildTip(BuildContext context) {
+     final isOutgoingOnly = bind.isOutgoingOnly();
+-    if (isWindows &&
++    if ((isWindows || isMacOS) &&
+         bind.isIncomingOnly() &&
+         bind.mainGetAppNameSync() == 'FixIT Suporte Remoto') {
+       final text = Theme.of(context).textTheme;
+@@ -409,7 +409,9 @@
+             const SizedBox(height: 6),
+             InkWell(
+               onTap: () => launchUrl(Uri.parse(
+-                  'https://github.com/wrconnect14/fixit-rustdesk/tree/fixit-windows')),
++                  isMacOS
++                      ? 'https://github.com/wrconnect14/fixit-rustdesk/tree/fixit-macos-android'
++                      : 'https://github.com/wrconnect14/fixit-rustdesk/tree/fixit-windows')),
+               child: Text('Código-fonte e licença AGPL-3.0',
+                   style: text.bodySmall
+                       ?.copyWith(decoration: TextDecoration.underline)),
+@@ -540,6 +542,7 @@
+           watchIsInputMonitoring = true;
+         }, help: 'Help', link: translate("doc_mac_permission"));
+       } else if (!isOutgoingOnly &&
++          !bind.isDisableInstallation() &&
+           !svcStopped.value &&
+           bind.mainIsInstalled() &&
+           !bind.mainIsInstalledDaemon(prompt: false)) {
+--- a/flutter/lib/mobile/pages/home_page.dart
++++ b/flutter/lib/mobile/pages/home_page.dart
+@@ -53,8 +53,12 @@
+       ));
+     }
+     if (isAndroid && !bind.isOutgoingOnly()) {
++      final support = bind.isIncomingOnly() &&
++          bind.mainGetAppNameSync() == 'FixIT Suporte Remoto';
++      if (support) _pages.add(ServerPage());
+       _chatPageTabIndex = _pages.length;
+-      _pages.addAll([ChatPage(type: ChatPageType.mobileMain), ServerPage()]);
++      _pages.add(ChatPage(type: ChatPageType.mobileMain));
++      if (!support) _pages.add(ServerPage());
+     }
+     _pages.add(SettingsPage());
+   }
+--- a/flutter/lib/mobile/pages/server_page.dart
++++ b/flutter/lib/mobile/pages/server_page.dart
+@@ -7,6 +7,7 @@
+ import 'package:flutter_hbb/models/chat_model.dart';
+ import 'package:get/get.dart';
+ import 'package:provider/provider.dart';
++import 'package:url_launcher/url_launcher.dart';
+
+ import '../../common.dart';
+ import '../../common/widgets/dialog.dart';
+@@ -211,6 +212,26 @@
+                       mainAxisAlignment: MainAxisAlignment.start,
+                       children: [
+                         buildPresetPasswordWarningMobile(),
++                        if (bind.isIncomingOnly() &&
++                            bind.mainGetAppNameSync() == 'FixIT Suporte Remoto')
++                          Padding(
++                            padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
++                            child: Column(children: [
++                              loadIcon(56),
++                              const SizedBox(height: 8),
++                              const Text(
++                                'Versão de homologação. Compartilhe a tela, o ID '
++                                'e a senha temporária somente com o técnico da '
++                                'FixIT que você chamou.',
++                                textAlign: TextAlign.center,
++                              ),
++                              TextButton(
++                                onPressed: () => launchUrl(Uri.parse(
++                                    'https://github.com/wrconnect14/fixit-rustdesk/tree/fixit-macos-android')),
++                                child: const Text('RustDesk • Código-fonte e licença AGPL-3.0'),
++                              ),
++                            ]),
++                          ),
+                         gFFI.serverModel.isStart
+                             ? ServerInfo()
+                             : ServiceNotRunningNotification(),
+@@ -273,7 +294,10 @@
+ }
+
+ class ScamWarningDialogState extends State<ScamWarningDialog> {
+-  int _countdown = bind.isCustomClient() ? 0 : 12;
++  int _countdown = bind.isCustomClient() &&
++          bind.mainGetAppNameSync() != 'FixIT Suporte Remoto'
++      ? 0
++      : 12;
+   bool show_warning = false;
+   late Timer _timer;
+   late ServerModel _serverModel;
+--- a/flutter/lib/mobile/pages/settings_page.dart
++++ b/flutter/lib/mobile/pages/settings_page.dart
+@@ -614,39 +614,6 @@
+                 }
+               }));
+     }
+-    enhancementsTiles.add(SettingsTile.switchTile(
+-        initialValue: _enableStartOnBoot,
+-        title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+-          Text(translate('Start on boot')),
+-          Text(
+-              '* ${translate('Start the screen sharing service on boot, requires special permissions')}',
+-              style: Theme.of(context).textTheme.bodySmall),
+-        ]),
+-        onToggle: (toValue) async {
+-          if (toValue) {
+-            // 1. request kIgnoreBatteryOptimizations
+-            if (!await AndroidPermissionManager.check(
+-                kRequestIgnoreBatteryOptimizations)) {
+-              if (!await AndroidPermissionManager.request(
+-                  kRequestIgnoreBatteryOptimizations)) {
+-                return;
+-              }
+-            }
+-
+-            // 2. request kSystemAlertWindow
+-            if (!await AndroidPermissionManager.check(kSystemAlertWindow)) {
+-              if (!await AndroidPermissionManager.request(kSystemAlertWindow)) {
+-                return;
+-              }
+-            }
+-
+-            // (Optional) 3. request input permission
+-          }
+-          setState(() => _enableStartOnBoot = toValue);
+-
+-          gFFI.invokeMethod(AndroidChannel.kSetStartOnBootOpt, toValue);
+-        }));
+-
+     if (!bind.isCustomClient()) {
+       enhancementsTiles.add(
+         SettingsTile.switchTile(
+--- a/flutter/android/app/build.gradle
++++ b/flutter/android/app/build.gradle
+@@ -99,7 +99,7 @@
+
+     defaultConfig {
+         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
+-        applicationId "com.carriez.flutter_hbb"
++        applicationId "com.fixitsolutions.suporte.homologacao"
+         minSdkVersion 22
+         targetSdkVersion 36
+         versionCode flutterVersionCode.toInteger()
+--- a/flutter/android/app/src/main/AndroidManifest.xml
++++ b/flutter/android/app/src/main/AndroidManifest.xml
+@@ -16,7 +16,6 @@
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+     <uses-permission android:name="android.permission.WAKE_LOCK" />
+-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+     <queries>
+@@ -29,27 +28,15 @@
+     <application
+         android:name=".MainApplication"
+         android:icon="@mipmap/ic_launcher"
+-        android:label="RustDesk"
++        android:label="@string/app_name"
+         android:roundIcon="@mipmap/ic_launcher"
+         android:supportsRtl="true">
+-
+-        <receiver
+-            android:name=".BootReceiver"
+-            android:enabled="true"
+-            android:exported="true">
+-            <intent-filter android:priority="1000">
+-                <action android:name="android.intent.action.BOOT_COMPLETED" />
+-                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+-                <!--ACTION_BOOT_COMPLETED for debug test on no root device-->
+-                <action android:name="com.carriez.flutter_hbb.DEBUG_BOOT_COMPLETED" />
+-            </intent-filter>
+-        </receiver>
+
+         <service
+             android:name=".InputService"
+             android:enabled="true"
+             android:exported="false"
+-            android:label="RustDesk Input"
++            android:label="FixIT Suporte Remoto • Controle"
+             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+             <intent-filter>
+                 <action android:name="android.accessibilityservice.AccessibilityService" />
+@@ -74,13 +61,6 @@
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+
+-            <!-- Intent for deep linking-->
+-            <intent-filter>
+-                <action android:name="android.intent.action.VIEW" />
+-                <category android:name="android.intent.category.DEFAULT" />
+-                <category android:name="android.intent.category.BROWSABLE" />
+-                <data android:scheme="rustdesk" />
+-            </intent-filter>
+         </activity>
+
+         <activity
+--- a/flutter/android/app/src/main/res/values/strings.xml
++++ b/flutter/android/app/src/main/res/values/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">RustDesk</string>
+-    <string name="accessibility_service_description">Allow other devices to control your phone using virtual touch, when RustDesk screen sharing is established</string>
+-    <string name="foreground_service_special_use_subtype">Keeps the RustDesk remote desktop host available for authorized unattended connections and foreground notifications without starting screen capture before user approval.</string>
++    <string name="app_name">FixIT Suporte Remoto</string>
++    <string name="accessibility_service_description">Permite que o técnico controle este aparelho por toques virtuais durante o compartilhamento de tela com a FixIT.</string>
++    <string name="foreground_service_special_use_subtype">Mantém a sessão de suporte e a notificação visível. A captura da tela exige autorização do usuário.</string>
+ </resources>
+--- a/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainService.kt
++++ b/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainService.kt
+@@ -47,7 +47,7 @@
+ import kotlin.math.max
+ import kotlin.math.min
+
+-const val DEFAULT_NOTIFY_TITLE = "RustDesk"
++const val DEFAULT_NOTIFY_TITLE = "FixIT Suporte Remoto"
+ const val DEFAULT_NOTIFY_TEXT = "Service is running"
+ const val DEFAULT_NOTIFY_ID = 1
+ const val NOTIFY_ID_OFFSET = 100
+@@ -818,12 +818,12 @@
+         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+         notificationChannel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+             val channelId = "RustDesk"
+-            val channelName = "RustDesk Service"
++            val channelName = "FixIT Suporte Remoto"
+             val channel = NotificationChannel(
+                 channelId,
+                 channelName, NotificationManager.IMPORTANCE_HIGH
+             ).apply {
+-                description = "RustDesk Service Channel"
++                description = "Atendimento remoto da FixIT"
+             }
+             channel.lightColor = Color.BLUE
+             channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+--- a/flutter/macos/Runner.xcodeproj/project.pbxproj
++++ b/flutter/macos/Runner.xcodeproj/project.pbxproj
+@@ -445,7 +445,7 @@
+ 					../../target/profile,
+ 				);
+ 				MACOSX_DEPLOYMENT_TARGET = 10.14;
+-				PRODUCT_BUNDLE_IDENTIFIER = com.carriez.rustdesk;
++				PRODUCT_BUNDLE_IDENTIFIER = com.fixitsolutions.suporte.homologacao;
+ 				PROVISIONING_PROFILE_SPECIFIER = "";
+ 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
+ 				SWIFT_VERSION = 5.0;
+@@ -590,7 +590,7 @@
+ 					../../target/debug,
+ 				);
+ 				MACOSX_DEPLOYMENT_TARGET = 10.14;
+-				PRODUCT_BUNDLE_IDENTIFIER = com.carriez.rustdesk;
++				PRODUCT_BUNDLE_IDENTIFIER = com.fixitsolutions.suporte.homologacao;
+ 				PROVISIONING_PROFILE_SPECIFIER = "";
+ 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
+ 				"SWIFT_OBJC_BRIDGING_HEADER[arch=*]" = Runner/bridge_generated.h;
+@@ -627,7 +627,7 @@
+ 					__cgpreloginapp,
+ 					/dev/null,
+ 				);
+-				PRODUCT_BUNDLE_IDENTIFIER = com.carriez.rustdesk;
++				PRODUCT_BUNDLE_IDENTIFIER = com.fixitsolutions.suporte.homologacao;
+ 				PROVISIONING_PROFILE_SPECIFIER = "";
+ 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
+ 				"SWIFT_OBJC_BRIDGING_HEADER[arch=*]" = Runner/bridge_generated.h;
+--- a/flutter/macos/Runner/Configs/AppInfo.xcconfig
++++ b/flutter/macos/Runner/Configs/AppInfo.xcconfig
+@@ -8,7 +8,7 @@
+ PRODUCT_NAME = RustDesk
+
+ // The application's bundle identifier
+-PRODUCT_BUNDLE_IDENTIFIER = com.carriez.flutterHbb
++PRODUCT_BUNDLE_IDENTIFIER = com.fixitsolutions.suporte.homologacao
+
+ // The copyright displayed in application information
+ PRODUCT_COPYRIGHT = Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved.
+--- a/flutter/macos/Runner/Info.plist
++++ b/flutter/macos/Runner/Info.plist
+@@ -13,26 +13,13 @@
+ 	<key>CFBundleInfoDictionaryVersion</key>
+ 	<string>6.0</string>
+ 	<key>CFBundleName</key>
+-	<string>$(PRODUCT_NAME)</string>
++	<string>FixIT Suporte Remoto</string>
++	<key>CFBundleDisplayName</key>
++	<string>FixIT Suporte Remoto</string>
+ 	<key>CFBundlePackageType</key>
+ 	<string>APPL</string>
+ 	<key>CFBundleShortVersionString</key>
+ 	<string>$(FLUTTER_BUILD_NAME)</string>
+-	<key>CFBundleURLTypes</key>
+-	<array>
+-		<dict>
+-			<key>CFBundleTypeRole</key>
+-			<string>Editor</string>
+-			<key>CFBundleURLIconFile</key>
+-			<string></string>
+-			<key>CFBundleURLName</key>
+-			<string>com.carriez.rustdesk</string>
+-			<key>CFBundleURLSchemes</key>
+-			<array>
+-				<string>rustdesk</string>
+-			</array>
+-		</dict>
+-	</array>
+ 	<key>CFBundleVersion</key>
+ 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+ 	<key>LSMinimumSystemVersion</key>
+@@ -42,9 +29,9 @@
+ 	<key>NSMainNibFile</key>
+ 	<string>MainMenu</string>
+ 	<key>NSCameraUsageDescription</key>
+-	<string>Capture video from the camera for the purpose of remote camera viewing.</string>
++	<string>Permite transmitir vídeo da câmera durante o atendimento autorizado.</string>
+ 	<key>NSMicrophoneUsageDescription</key>
+-	<string>Record the sound from microphone for the purpose of the remote desktop.</string>
++	<string>Permite conversar com o técnico durante o atendimento autorizado.</string>
+ 	<key>NSPrincipalClass</key>
+ 	<string>NSApplication</string>
+     <key>LSUIElement</key>
