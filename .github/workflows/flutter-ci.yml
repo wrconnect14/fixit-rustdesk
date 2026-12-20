@@ -460,8 +460,13 @@ jobs:
           sudo apt-get install -y acl tesseract-ocr tesseract-ocr-por
           if [[ ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
           image='system-images;android-30;google_apis;x86_64'
-          sdkmanager 'emulator' 'platform-tools' "$image" </dev/null
-          avdmanager create avd --name fixit --package "$image" --device pixel_4 <<< no
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          if [[ ! -x "$tools/sdkmanager" ]]; then
+            tools=$(dirname "$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -1)")
+          fi
+          "$tools/sdkmanager" 'emulator' 'platform-tools' "$image" </dev/null
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          "$tools/avdmanager" create avd --name fixit --package "$image" --device pixel_4 <<< no
       - name: Install and open offline without starting remote support
         shell: bash
         run: |
