@@ -36,7 +36,13 @@ A branch partiu de [117dfff](https://github.com/wrconnect14/fixit-rustdesk/commi
 
 Escolha `testar-apk` para verificar um pacote já compilado. Preencha o campo adicional com o ID numérico da execução na URL, dois-pontos e o SHA-256 de 64 dígitos do APK extraído. Esse campo fica vazio nas compilações normais.
 
-O job de teste usa somente leitura de Actions para obter o artefato de uma execução manual desta branch e conferir o hash. Um emulador limpo de Android 11 com tradução ARM instala e abre o APK com os dados móveis e o Wi-Fi desligados. O teste procura a marca e o texto em português na tela, verifica se o serviço de suporte está inativo e fecha o aplicativo. As capturas de tela e o texto reconhecido permanecem no executor descartável. Nenhuma conexão de suporte é iniciada. A validação em um equipamento físico continua necessária.
+O job de teste usa somente leitura de Actions para obter o artefato de uma execução manual desta branch e conferir o hash. No seletor de API, use **35** (Android 15) para a homologação habitual ou **30** (Android 11) para reproduzir a falha de tradução descrita abaixo. O teste usa um emulador limpo x86_64 com tradução ARM. Instala e abre o APK com os dados móveis e o Wi-Fi desligados. O teste procura a marca e o texto em português na tela, verifica se o serviço de suporte está inativo e fecha o aplicativo. As capturas de tela e o texto reconhecido permanecem no executor descartável. Nenhuma conexão de suporte é iniciada. A validação em um equipamento físico continua necessária.
+
+### Resultados de homologação
+
+O [job do Android 15](https://github.com/wrconnect14/fixit-rustdesk/actions/runs/50575089519/job/156055564980) instalou o APK, abriu a tela em português e confirmou o serviço de suporte inativo na inicialização. No [Android 11 virtual](https://github.com/wrconnect14/fixit-rustdesk/actions/runs/50575089519/job/156055565288), a instalação foi concluída e a abertura falhou com `SIGILL` em `libndk_translation.so`. O log aponta para o decodificador de instruções ARM do emulador x86_64. A compatibilidade com Android 11 em hardware ARM64 real permanece sem confirmação.
+
+As imagens de [Apple Silicon](https://github.com/wrconnect14/fixit-rustdesk/actions/runs/50554655103) e [Intel](https://github.com/wrconnect14/fixit-rustdesk/actions/runs/50555525815) passaram por verificação de assinatura local, arquitetura, recursos, execução de `--version` e integridade do DMG. O mínimo declarado no Info.plist é macOS 12.3 no Apple Silicon e 10.14 no Intel. A interface gráfica no Mac e uma sessão de suporte completa em cada plataforma ainda exigem homologação assistida.
 
 ### Implementação
 
