@@ -19,6 +19,14 @@ on:
         description: 'Somente testar-apk • número da execução na URL e SHA-256 do APK (ID:hash)'
         type: string
         required: false
+      android_api:
+        description: 'Somente testar-apk • API do emulador Android (35 para Android 15, 30 para diagnóstico no Android 11)'
+        type: choice
+        options:
+          - '35'
+          - '30'
+        default: '35'
+        required: true
 permissions:
   contents: read
 env:
@@ -430,13 +438,9 @@ jobs:
     timeout-minutes: 150
   test-android:
     if: inputs.target == 'testar-apk' && github.ref == 'refs/heads/fixit-macos-android' && github.repository == 'wrconnect14/fixit-rustdesk'
-    name: Teste de abertura do APK • API ${{ matrix.api }}
-    strategy:
-      fail-fast: false
-      matrix:
-        api: [30, 35]
+    name: Teste de abertura do APK • API ${{ inputs.android_api }}
     env:
-      API: ${{ matrix.api }}
+      API: ${{ inputs.android_api }}
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -465,6 +469,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y acl tesseract-ocr tesseract-ocr-por
           if [[ ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          [[ "$API" == 35 || "$API" == 30 ]]
           image="system-images;android-$API;google_apis;x86_64"
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
           if [[ ! -x "$tools/sdkmanager" ]]; then
@@ -518,11 +523,12 @@ jobs:
             fi
             adb exec-out screencap -p > "$RUNNER_TEMP/tela.png"
             tesseract "$RUNNER_TEMP/tela.png" stdout -l por --psm 6 > "$RUNNER_TEMP/tela.txt" 2>/dev/null
-            if grep -Eiq 'compartilhe|compartilhar|homologa|iniciar servi' "$RUNNER_TEMP/tela.txt"; then break; fi
+            if grep -Eiq 'Suporte Remoto' "$RUNNER_TEMP/tela.txt" && grep -Eiq 'compartilhe|compartilhar|homologa|iniciar servi' "$RUNNER_TEMP/tela.txt"; then break; fi
           done
           adb shell dumpsys activity activities | grep -m 1 'mResumedActivity' | cut -c1-140 || true
-          grep -Eiq 'Suporte Remoto|homologa' "$RUNNER_TEMP/tela.txt"
+          grep -Eiq 'Suporte Remoto' "$RUNNER_TEMP/tela.txt"
           grep -Eiq 'compartilhe|compartilhar|homologa|iniciar servi' "$RUNNER_TEMP/tela.txt"
+          echo 'Tela de suporte em português e título encontrados no aplicativo.'
           adb shell dumpsys activity services "$FIXIT_ID" > "$RUNNER_TEMP/services.txt"
           if grep -q 'ServiceRecord.*MainService' "$RUNNER_TEMP/services.txt"; then exit 1; fi
           adb shell am force-stop "$FIXIT_ID"
