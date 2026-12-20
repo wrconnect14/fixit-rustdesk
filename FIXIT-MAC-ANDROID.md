@@ -28,9 +28,15 @@ Registre a versão do sistema, o modelo, a arquitetura, a execução, o resultad
 
 ## Como reproduzir
 
-Em [Full Flutter CI](https://github.com/wrconnect14/fixit-rustdesk/actions/workflows/flutter-ci.yml), selecione **Run workflow** e escolha explicitamente a branch **fixit-macos-android**. Em **Pacotes de homologação**, use `todos` para os três pacotes, `macos` para os dois Macs ou escolha `macos-arm64`, `macos-intel` ou `android` para apenas um pacote. Confira o commit. Baixe apenas os artefatos que começam com `FixIT-Suporte-`. Os arquivos de integração Rust/Flutter são intermediários. A retenção solicitada para os pacotes é de 14 dias. O fluxo é manual, usa somente leitura de conteúdo e não publica releases.
+Em [Full Flutter CI](https://github.com/wrconnect14/fixit-rustdesk/actions/workflows/flutter-ci.yml), selecione **Run workflow** e escolha explicitamente a branch **fixit-macos-android**. Em **Pacotes de homologação**, use `todos` para os três pacotes, `macos` para os dois Macs ou escolha `macos-arm64`, `macos-intel` ou `android` para apenas um pacote. Confira o commit. Baixe apenas os artefatos que começam com `FixIT-Suporte-`. Os arquivos de integração Rust/Flutter são intermediários. A retenção solicitada para os pacotes é de 14 dias. O fluxo é manual e não publica releases. As compilações têm somente leitura de conteúdo.
 
 A branch partiu de [117dfff](https://github.com/wrconnect14/fixit-rustdesk/commit/117dfff8146b00739c07c803636f9a779430d553). Para Windows, continue usando a [branch fixit-windows](https://github.com/wrconnect14/fixit-rustdesk/tree/fixit-windows) e o [guia próprio](https://github.com/wrconnect14/fixit-rustdesk/blob/fixit-windows/FIXIT.md).
+
+### Teste automatizado da abertura do APK
+
+Escolha `testar-apk` para verificar um pacote já compilado. Preencha o campo adicional com o ID numérico da execução na URL, dois-pontos e o SHA-256 de 64 dígitos do APK extraído. Esse campo fica vazio nas compilações normais.
+
+O job de teste usa somente leitura de Actions para obter o artefato de uma execução manual desta branch e conferir o hash. Um emulador limpo de Android 11 com tradução ARM instala e abre o APK com os dados móveis e o Wi-Fi desligados. O teste procura a marca e o texto em português na tela, verifica se o serviço de suporte está inativo e fecha o aplicativo. As capturas de tela e o texto reconhecido permanecem no executor descartável. Nenhuma conexão de suporte é iniciada. A validação em um equipamento físico continua necessária.
 
 ### Implementação
 
