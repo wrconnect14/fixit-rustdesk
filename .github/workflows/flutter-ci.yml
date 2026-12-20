@@ -430,7 +430,13 @@ jobs:
     timeout-minutes: 150
   test-android:
     if: inputs.target == 'testar-apk' && github.ref == 'refs/heads/fixit-macos-android' && github.repository == 'wrconnect14/fixit-rustdesk'
-    name: Teste de abertura do APK
+    name: Teste de abertura do APK • API ${{ matrix.api }}
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30, 35]
+    env:
+      API: ${{ matrix.api }}
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -452,14 +458,14 @@ jobs:
           gh run download "$run" --repo "$GITHUB_REPOSITORY" --name FixIT-Suporte-Android-arm64
           echo "$digest  FixIT-Suporte-Android-arm64.apk" | sha256sum -c -
           echo "APK • $run • $digest" >> "$GITHUB_STEP_SUMMARY"
-      - name: Prepare a clean Android 11 virtual device with ARM translation
+      - name: Prepare a clean Android virtual device with ARM translation
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y acl tesseract-ocr tesseract-ocr-por
           if [[ ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
-          image='system-images;android-30;google_apis;x86_64'
+          image="system-images;android-$API;google_apis;x86_64"
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
           if [[ ! -x "$tools/sdkmanager" ]]; then
             tools=$(dirname "$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -1)")
@@ -476,7 +482,7 @@ jobs:
           "$tools/avdmanager" list avd
           test -s "$ANDROID_AVD_HOME/fixit.avd/config.ini"
           if [[ ! -s "$ANDROID_AVD_HOME/fixit.ini" ]]; then
-            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-30\n' "$ANDROID_AVD_HOME/fixit.avd" > "$ANDROID_AVD_HOME/fixit.ini"
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-%s\n' "$ANDROID_AVD_HOME/fixit.avd" "$API" > "$ANDROID_AVD_HOME/fixit.ini"
           fi
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx fixit
       - name: Install and open offline without starting remote support
@@ -484,7 +490,7 @@ jobs:
         run: |
           set -euo pipefail
           "$ANDROID_HOME/emulator/emulator" -avd fixit -no-window -no-audio -no-boot-anim \
-            -no-snapshot -camera-back none -camera-front none -gpu swiftshader -memory 3072 \
+            -no-snapshot -camera-back none -camera-front none -gpu swiftshader -feature -Vulkan -memory 3072 \
             > "$RUNNER_TEMP/emulator.log" 2>&1 &
           pid=$!
           trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
@@ -501,11 +507,13 @@ jobs:
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
           adb install FixIT-Suporte-Android-arm64.apk
+          adb logcat -c
           adb shell am start -W -n "$FIXIT_ID/com.carriez.flutter_hbb.MainActivity"
           for i in {1..12}; do
             sleep 5
             if ! adb shell pidof "$FIXIT_ID" >/dev/null; then
-              adb logcat -b crash -d | grep -E 'Exception|Error|signal [0-9]+|FATAL' | head -20 || true
+              adb logcat -b crash -d | grep -E 'Exception|Error|signal [0-9]+|FATAL|#[0-9]{2} pc|Abort message' | head -30 || true
+              adb logcat -d -s flutter:E | grep -E 'FATAL|Check failed|Error|Exception' | head -5 || true
               exit 1
             fi
             adb exec-out screencap -p > "$RUNNER_TEMP/tela.png"
@@ -518,4 +526,4 @@ jobs:
           adb shell dumpsys activity services "$FIXIT_ID" > "$RUNNER_TEMP/services.txt"
           if grep -q 'ServiceRecord.*MainService' "$RUNNER_TEMP/services.txt"; then exit 1; fi
           adb shell am force-stop "$FIXIT_ID"
-          echo 'Android 11 • instalação, abertura em português e serviço de suporte inativo verificados.' >> "$GITHUB_STEP_SUMMARY"
+          echo "Android API $API • instalação, abertura em português e serviço de suporte inativo verificados." >> "$GITHUB_STEP_SUMMARY"
